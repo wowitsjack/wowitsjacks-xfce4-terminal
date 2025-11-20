@@ -99,6 +99,7 @@ enum
   PROP_MISC_MOUSE_WHEEL_ZOOM,
   PROP_MISC_RESIZE_ON_ZOOM,
   PROP_MISC_TOOLBAR_DEFAULT,
+  PROP_MISC_TOOLBAR_ICON_SIZE,
   PROP_MISC_CONFIRM_CLOSE,
   PROP_MISC_CYCLE_TABS,
   PROP_MISC_TAB_CLOSE_BUTTONS,
@@ -126,6 +127,7 @@ enum
   PROP_KINETIC_SCROLLING,
   PROP_SHORTCUTS_NO_MENUKEY,
   PROP_SHORTCUTS_NO_MNEMONICS,
+  PROP_SHORTCUTS_SHIFT_ENTER_NEWLINE,
   PROP_TITLE_INITIAL,
   PROP_TITLE_MODE,
   PROP_WORD_CHARS,
@@ -956,6 +958,16 @@ terminal_preferences_class_init (TerminalPreferencesClass *klass)
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
   /**
+   * TerminalPreferences:misc-toolbar-icon-size:
+   **/
+  preferences_props[PROP_MISC_TOOLBAR_ICON_SIZE] =
+    g_param_spec_uint ("misc-toolbar-icon-size",
+                       NULL,
+                       "MiscToolbarIconSize",
+                       8, 48, 24,
+                       G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+  /**
    * TerminalPreferences:misc-confirm-close:
    **/
   preferences_props[PROP_MISC_CONFIRM_CLOSE] =
@@ -1207,6 +1219,18 @@ terminal_preferences_class_init (TerminalPreferencesClass *klass)
     g_param_spec_boolean ("shortcuts-no-mnemonics",
                           NULL,
                           "ShortcutsNoMnemonics",
+                          FALSE,
+                          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+  /**
+   * TerminalPreferences:shortcuts-shift-enter-newline:
+   *
+   * Enable Shift+Enter to insert a newline character.
+   **/
+  preferences_props[PROP_SHORTCUTS_SHIFT_ENTER_NEWLINE] =
+    g_param_spec_boolean ("shortcuts-shift-enter-newline",
+                          NULL,
+                          "ShortcutsShiftEnterNewline",
                           FALSE,
                           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 

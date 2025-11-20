@@ -143,6 +143,8 @@ terminal_window_update_slim_tabs (TerminalWindow *window);
 static void
 terminal_window_update_mnemonic_modifier (TerminalWindow *window);
 static void
+terminal_window_update_toolbar_icon_size (TerminalWindow *window);
+static void
 terminal_window_notebook_page_switched (GtkNotebook *notebook,
                                         GtkWidget *page,
                                         guint page_num,
@@ -246,6 +248,10 @@ terminal_window_action_readonly (TerminalWindow *window);
 static gboolean
 terminal_window_action_scroll_on_output (TerminalWindow *window);
 static gboolean
+terminal_window_action_split_vertical (TerminalWindow *window);
+static gboolean
+terminal_window_action_split_horizontal (TerminalWindow *window);
+static gboolean
 terminal_window_action_zoom_in (TerminalWindow *window);
 static gboolean
 terminal_window_action_zoom_out (TerminalWindow *window);
@@ -337,6 +343,21 @@ static gboolean
 terminal_window_can_go_left (TerminalWindow *window);
 static gboolean
 terminal_window_can_go_right (TerminalWindow *window);
+static void
+terminal_window_get_screens_from_widget (GtkWidget *widget,
+                                         GSList **screens);
+static void
+terminal_window_paned_size_allocate (GtkWidget *paned,
+                                     GtkAllocation *allocation,
+                                     gpointer user_data);
+static TerminalScreen *
+terminal_window_get_focused_screen_from_widget (GtkWidget *widget);
+static void
+terminal_window_connect_screen_signals (TerminalScreen *screen,
+                                        TerminalWindow *window);
+static void
+terminal_window_disconnect_screen_signals (TerminalScreen *screen,
+                                           TerminalWindow *window);
 
 
 struct _TerminalWindowPrivate
@@ -919,6 +940,26 @@ static XfceGtkActionEntry action_entries[] = {
     NULL,
     G_CALLBACK (terminal_window_action_scroll_on_output),
   },
+  {
+    TERMINAL_WINDOW_ACTION_SPLIT_VERTICAL,
+    "<Actions>/terminal-window/split-vertical",
+    "<control><shift>e",
+    XFCE_GTK_MENU_ITEM,
+    N_ ("Split _Vertically"),
+    N_ ("Split the terminal vertically"),
+    NULL,
+    G_CALLBACK (terminal_window_action_split_vertical),
+  },
+  {
+    TERMINAL_WINDOW_ACTION_SPLIT_HORIZONTAL,
+    "<Actions>/terminal-window/split-horizontal",
+    "<control><shift>o",
+    XFCE_GTK_MENU_ITEM,
+    N_ ("Split _Horizontally"),
+    N_ ("Split the terminal horizontally"),
+    NULL,
+    G_CALLBACK (terminal_window_action_split_horizontal),
+  },
   /* used for changing the accelerator keys via the ShortcutsEditor, the logic is still handle by GtkActionEntries */
   {
     TERMINAL_WINDOW_ACTION_GOTO_TAB_1,
@@ -1146,6 +1187,9 @@ terminal_window_init (TerminalWindow *window)
   xfce_gtk_tool_button_new_from_action_entry (get_action_entry (TERMINAL_WINDOW_ACTION_FULLSCREEN), G_OBJECT (window), GTK_TOOLBAR (window->toolbar));
   gtk_widget_show_all (window->toolbar);
 
+  /* set initial toolbar icon size */
+  terminal_window_update_toolbar_icon_size (window);
+
   window->priv->vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_container_add (GTK_CONTAINER (window), window->priv->vbox);
 
@@ -1207,6 +1251,10 @@ terminal_window_init (TerminalWindow *window)
   terminal_window_update_mnemonic_modifier (window);
   g_signal_connect_swapped (G_OBJECT (window->priv->preferences), "notify::shortcuts-no-mnemonics",
                             G_CALLBACK (terminal_window_update_mnemonic_modifier), window);
+
+  /* monitor the misc-toolbar-icon-size setting */
+  g_signal_connect_swapped (G_OBJECT (window->priv->preferences), "notify::misc-toolbar-icon-size",
+                            G_CALLBACK (terminal_window_update_toolbar_icon_size), window);
 
   window->fullscreen_supported = TRUE;
 #ifdef ENABLE_X11
@@ -1672,15 +1720,46 @@ terminal_window_update_mnemonic_modifier (TerminalWindow *window)
 
 
 static void
+terminal_window_update_toolbar_icon_size (TerminalWindow *window)
+{
+  guint icon_size;
+  GtkIconSize gtk_icon_size;
+
+  g_object_get (G_OBJECT (window->priv->preferences),
+                "misc-toolbar-icon-size", &icon_size,
+                NULL);
+
+  /* Map pixel size to nearest standard GTK icon size */
+  if (icon_size <= 16)
+    gtk_icon_size = GTK_ICON_SIZE_MENU;
+  else if (icon_size <= 20)
+    gtk_icon_size = GTK_ICON_SIZE_SMALL_TOOLBAR;
+  else if (icon_size <= 28)
+    gtk_icon_size = GTK_ICON_SIZE_LARGE_TOOLBAR;
+  else if (icon_size <= 36)
+    gtk_icon_size = GTK_ICON_SIZE_DND;
+  else
+    gtk_icon_size = GTK_ICON_SIZE_DIALOG;
+
+  gtk_toolbar_set_icon_size (GTK_TOOLBAR (window->toolbar), gtk_icon_size);
+}
+
+
+
+static void
 terminal_window_notebook_page_switched (GtkNotebook *notebook,
                                         GtkWidget *page,
                                         guint page_num,
                                         TerminalWindow *window)
 {
-  TerminalScreen *active = TERMINAL_SCREEN (page);
+  TerminalScreen *active;
   const gchar *encoding;
 
   g_return_if_fail (TERMINAL_IS_WINDOW (window));
+
+  /* Get the focused terminal screen (handles both direct screens and paned containers) */
+  active = terminal_window_get_focused_screen_from_widget (page);
+
   g_return_if_fail (active == NULL || TERMINAL_IS_SCREEN (active));
 
   /* only update when really changed */
@@ -1721,48 +1800,54 @@ terminal_window_notebook_page_added (GtkNotebook *notebook,
                                      guint page_num,
                                      TerminalWindow *window)
 {
-  TerminalScreen *screen = TERMINAL_SCREEN (child);
+  GSList *screens = NULL;
+  GSList *lp;
+  TerminalScreen *screen;
   glong w, h;
 
-  g_return_if_fail (TERMINAL_IS_SCREEN (child));
   g_return_if_fail (TERMINAL_IS_WINDOW (window));
   g_return_if_fail (GTK_IS_NOTEBOOK (notebook));
   g_return_if_fail (window->priv->notebook == GTK_WIDGET (notebook));
 
-  /* connect screen signals */
-  g_signal_connect (G_OBJECT (screen), "get-context-menu",
-                    G_CALLBACK (terminal_window_get_context_menu), window);
-  g_signal_connect (G_OBJECT (screen), "notify::title",
-                    G_CALLBACK (terminal_window_notify_title), window);
-  g_signal_connect (G_OBJECT (screen), "close-tab-request",
-                    G_CALLBACK (terminal_window_close_tab_request), window);
-  g_signal_connect (G_OBJECT (screen), "drag-data-received",
-                    G_CALLBACK (terminal_window_notebook_drag_data_received), window);
+  /* Get all terminal screens from the widget (handles both direct screens and paned containers) */
+  terminal_window_get_screens_from_widget (child, &screens);
 
-  /* release to the grid size applies */
-  gtk_widget_realize (GTK_WIDGET (screen));
+  /* Connect signals for all screens */
+  for (lp = screens; lp != NULL; lp = lp->next)
+    {
+      screen = TERMINAL_SCREEN (lp->data);
 
-  /* match zoom and font */
-  if (window->priv->font || window->priv->zoom != TERMINAL_ZOOM_LEVEL_DEFAULT)
-    terminal_screen_update_font (screen);
+      /* connect screen signals */
+      terminal_window_connect_screen_signals (screen, window);
 
+      /* release to the grid size applies */
+      gtk_widget_realize (GTK_WIDGET (screen));
+
+      /* match zoom and font */
+      if (window->priv->font || window->priv->zoom != TERMINAL_ZOOM_LEVEL_DEFAULT)
+        terminal_screen_update_font (screen);
+
+      if (G_LIKELY (window->priv->active != NULL))
+        {
+          /* match the size of the active screen */
+          terminal_screen_get_size (window->priv->active, &w, &h);
+          terminal_screen_set_size (screen, w, h);
+        }
+      else if (G_UNLIKELY (window->priv->drop_down))
+        {
+          /* try to calculate a decent grid size based on the info we have now */
+          terminal_window_dropdown_get_size (TERMINAL_WINDOW_DROPDOWN (window), screen, &w, &h);
+          terminal_screen_set_size (screen, w, h);
+        }
+
+      terminal_screen_widget_append_accels (screen, window->priv->accel_group);
+    }
+
+  g_slist_free (screens);
+
+  /* show the tabs when needed */
   if (G_LIKELY (window->priv->active != NULL))
-    {
-      /* match the size of the active screen */
-      terminal_screen_get_size (window->priv->active, &w, &h);
-      terminal_screen_set_size (screen, w, h);
-
-      /* show the tabs when needed */
-      terminal_window_notebook_show_tabs (window);
-    }
-  else if (G_UNLIKELY (window->priv->drop_down))
-    {
-      /* try to calculate a decent grid size based on the info we have now */
-      terminal_window_dropdown_get_size (TERMINAL_WINDOW_DROPDOWN (window), screen, &w, &h);
-      terminal_screen_set_size (screen, w, h);
-    }
-
-  terminal_screen_widget_append_accels (TERMINAL_SCREEN (child), window->priv->accel_group);
+    terminal_window_notebook_show_tabs (window);
 
   /* update the go-to accelerators */
   if (window->priv->tabs_menu != NULL)
@@ -1780,22 +1865,34 @@ terminal_window_notebook_page_removed (GtkNotebook *notebook,
   GtkWidget *new_page;
   gint new_page_num;
   gint npages;
+  GSList *screens = NULL;
+  GSList *lp;
+  TerminalScreen *screen;
 
-  g_return_if_fail (TERMINAL_IS_SCREEN (child));
   g_return_if_fail (TERMINAL_IS_WINDOW (window));
 
-  /* unset the go menu item */
-  g_object_set_qdata (G_OBJECT (child), tabs_menu_action_quark, NULL);
+  /* Get all terminal screens from the widget (handles both direct screens and paned containers) */
+  terminal_window_get_screens_from_widget (child, &screens);
 
-  /* disconnect signals */
-  g_signal_handlers_disconnect_by_func (G_OBJECT (child),
-                                        terminal_window_get_context_menu, window);
-  g_signal_handlers_disconnect_by_func (G_OBJECT (child),
-                                        terminal_window_notify_title, window);
-  g_signal_handlers_disconnect_by_func (G_OBJECT (child),
-                                        terminal_window_close_tab_request, window);
-  g_signal_handlers_disconnect_by_func (G_OBJECT (child),
-                                        terminal_window_notebook_drag_data_received, window);
+  /* Disconnect signals and clear data for all screens */
+  for (lp = screens; lp != NULL; lp = lp->next)
+    {
+      screen = TERMINAL_SCREEN (lp->data);
+
+      /* unset the go menu item */
+      g_object_set_qdata (G_OBJECT (screen), tabs_menu_action_quark, NULL);
+
+      /* disconnect signals */
+      terminal_window_disconnect_screen_signals (screen, window);
+
+      /* clear last_active tab if it has just been closed */
+      if (GTK_WIDGET (screen) == GTK_WIDGET (window->priv->last_active))
+        window->priv->last_active = NULL;
+      if (GTK_WIDGET (screen) == GTK_WIDGET (window->priv->active))
+        window->priv->active = NULL;
+    }
+
+  g_slist_free (screens);
 
   /* set tab visibility */
   npages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->priv->notebook));
@@ -1805,10 +1902,6 @@ terminal_window_notebook_page_removed (GtkNotebook *notebook,
       gtk_widget_destroy (GTK_WIDGET (window));
       return;
     }
-
-  /* clear last_active tab if it has just been closed */
-  if (child == GTK_WIDGET (window->priv->last_active))
-    window->priv->last_active = NULL;
 
   /* show the tabs when needed */
   terminal_window_notebook_show_tabs (window);
@@ -2182,6 +2275,138 @@ terminal_window_action_set_encoding (GtkAction *action,
       new = terminal_screen_get_encoding (window->priv->active);
       terminal_encoding_action_set_charset (action, new);
     }
+}
+
+
+
+/**
+ * terminal_window_get_screens_from_widget:
+ * @widget: A widget that might be a TerminalScreen or contain TerminalScreens
+ * @screens: A list to append found TerminalScreens to
+ *
+ * Recursively finds all TerminalScreens in a widget (handles GtkPaned containers).
+ **/
+static void
+terminal_window_get_screens_from_widget (GtkWidget *widget,
+                                         GSList **screens)
+{
+  if (TERMINAL_IS_SCREEN (widget))
+    {
+      *screens = g_slist_prepend (*screens, widget);
+    }
+  else if (GTK_IS_PANED (widget))
+    {
+      GtkWidget *child1 = gtk_paned_get_child1 (GTK_PANED (widget));
+      GtkWidget *child2 = gtk_paned_get_child2 (GTK_PANED (widget));
+
+      if (child1 != NULL)
+        terminal_window_get_screens_from_widget (child1, screens);
+      if (child2 != NULL)
+        terminal_window_get_screens_from_widget (child2, screens);
+    }
+}
+
+
+
+/**
+ * terminal_window_get_focused_screen_from_widget:
+ * @widget: A widget that might be a TerminalScreen or contain TerminalScreens
+ *
+ * Finds the focused TerminalScreen in a widget hierarchy.
+ * Returns the first screen if none has focus.
+ **/
+static TerminalScreen *
+terminal_window_get_focused_screen_from_widget (GtkWidget *widget)
+{
+  if (TERMINAL_IS_SCREEN (widget))
+    {
+      return TERMINAL_SCREEN (widget);
+    }
+  else if (GTK_IS_PANED (widget))
+    {
+      GtkWidget *child1 = gtk_paned_get_child1 (GTK_PANED (widget));
+      GtkWidget *child2 = gtk_paned_get_child2 (GTK_PANED (widget));
+      TerminalScreen *screen;
+
+      GtkWidget *focus_widget = gtk_window_get_focus (GTK_WINDOW (gtk_widget_get_toplevel (widget)));
+
+      /* Check if child1 or its descendants have focus */
+      if (child1 != NULL && focus_widget != NULL && GTK_IS_WIDGET (focus_widget) &&
+          gtk_widget_is_ancestor (focus_widget, child1))
+        {
+          screen = terminal_window_get_focused_screen_from_widget (child1);
+          if (screen != NULL)
+            return screen;
+        }
+
+      /* Check child2 if it has focus */
+      if (child2 != NULL && focus_widget != NULL && GTK_IS_WIDGET (focus_widget) &&
+          gtk_widget_is_ancestor (focus_widget, child2))
+        {
+          screen = terminal_window_get_focused_screen_from_widget (child2);
+          if (screen != NULL)
+            return screen;
+        }
+
+      /* If no focus found, return first available screen from child1, then child2 */
+      if (child1 != NULL)
+        {
+          screen = terminal_window_get_focused_screen_from_widget (child1);
+          if (screen != NULL)
+            return screen;
+        }
+
+      if (child2 != NULL)
+        return terminal_window_get_focused_screen_from_widget (child2);
+    }
+
+  return NULL;
+}
+
+
+
+/**
+ * terminal_window_connect_screen_signals:
+ * @screen: A TerminalScreen
+ * @window: The TerminalWindow
+ *
+ * Connects necessary signals for a terminal screen.
+ **/
+static void
+terminal_window_connect_screen_signals (TerminalScreen *screen,
+                                       TerminalWindow *window)
+{
+  g_signal_connect (G_OBJECT (screen), "get-context-menu",
+                    G_CALLBACK (terminal_window_get_context_menu), window);
+  g_signal_connect (G_OBJECT (screen), "notify::title",
+                    G_CALLBACK (terminal_window_notify_title), window);
+  g_signal_connect (G_OBJECT (screen), "close-tab-request",
+                    G_CALLBACK (terminal_window_close_tab_request), window);
+  g_signal_connect (G_OBJECT (screen), "drag-data-received",
+                    G_CALLBACK (terminal_window_notebook_drag_data_received), window);
+}
+
+
+
+/**
+ * terminal_window_disconnect_screen_signals:
+ * @screen: A TerminalScreen
+ * @window: The TerminalWindow
+ *
+ * Disconnects signals for a terminal screen.
+ **/
+static void
+terminal_window_disconnect_screen_signals (TerminalScreen *screen,
+                                          TerminalWindow *window)
+{
+  g_signal_handlers_disconnect_by_func (G_OBJECT (screen),
+                                        terminal_window_get_context_menu, window);
+  g_signal_handlers_disconnect_by_func (G_OBJECT (screen),
+                                        terminal_window_notify_title, window);
+  g_signal_handlers_disconnect_by_func (G_OBJECT (screen),
+                                        terminal_window_close_tab_request, window);
+  g_signal_handlers_disconnect_by_func (G_OBJECT (screen),
+                                        terminal_window_notebook_drag_data_received, window);
 }
 
 
@@ -2626,6 +2851,281 @@ terminal_window_action_scroll_on_output (TerminalWindow *window)
 
   terminal_screen_set_scroll_on_output (window->priv->active, !terminal_screen_get_scroll_on_output (window->priv->active));
   return TRUE;
+}
+
+
+
+/**
+ * terminal_window_paned_size_allocate:
+ *
+ * Callback to set paned position to 50% after initial size allocation
+ **/
+static void
+terminal_window_paned_size_allocate (GtkWidget *paned,
+                                     GtkAllocation *allocation,
+                                     gpointer user_data)
+{
+  GtkOrientation orientation = GPOINTER_TO_INT (user_data);
+
+  /* Disconnect this handler - we only need it once */
+  g_signal_handlers_disconnect_by_func (paned,
+                                         G_CALLBACK (terminal_window_paned_size_allocate),
+                                         user_data);
+
+  /* Set position to split evenly */
+  if (orientation == GTK_ORIENTATION_VERTICAL)
+    gtk_paned_set_position (GTK_PANED (paned), allocation->height / 2);
+  else
+    gtk_paned_set_position (GTK_PANED (paned), allocation->width / 2);
+}
+
+
+
+/**
+ * terminal_window_action_split_terminal:
+ * @window: A TerminalWindow
+ * @orientation: The orientation for the split (GTK_ORIENTATION_VERTICAL or GTK_ORIENTATION_HORIZONTAL)
+ *
+ * Generic function to split the active terminal in the specified orientation.
+ **/
+static gboolean
+terminal_window_action_split_terminal (TerminalWindow *window,
+                                       GtkOrientation orientation)
+{
+  TerminalScreen *active_screen;
+  TerminalScreen *new_screen = NULL;
+  GtkWidget *paned = NULL;
+  GtkWidget *parent;
+  GtkWidget *tab_label;
+  gchar *directory;
+  gint page_num;
+  gboolean tab_expand, tab_fill, tab_reorderable, tab_detachable;
+  GtkWidget *current_page;
+
+  g_return_val_if_fail (window->priv->active != NULL, FALSE);
+
+  /* Get the current notebook page */
+  current_page = gtk_notebook_get_nth_page (GTK_NOTEBOOK (window->priv->notebook),
+                                             gtk_notebook_get_current_page (GTK_NOTEBOOK (window->priv->notebook)));
+
+  /* Find the terminal screen that has focus */
+  if (current_page != NULL)
+    {
+      active_screen = terminal_window_get_focused_screen_from_widget (current_page);
+
+      /* If we couldn't find a focused screen, fall back to window->priv->active */
+      if (active_screen == NULL)
+        active_screen = window->priv->active;
+      else
+        /* Update the active pointer to match the focused screen */
+        window->priv->active = active_screen;
+    }
+  else
+    {
+      active_screen = window->priv->active;
+    }
+
+  /* Validate that the active screen is still a valid widget */
+  if (!GTK_IS_WIDGET (active_screen))
+    {
+      g_warning ("Active screen is not a valid widget");
+      return FALSE;
+    }
+
+  parent = gtk_widget_get_parent (GTK_WIDGET (active_screen));
+
+  /* Validate parent */
+  if (!GTK_IS_WIDGET (parent))
+    {
+      g_warning ("Parent is not a valid widget");
+      return FALSE;
+    }
+
+  /* Check if parent is already a paned (nested split) or the notebook */
+  if (GTK_IS_PANED (parent))
+    {
+      /* Already in a paned, we need to split the current terminal further */
+      GtkWidget *old_parent = parent;
+
+      /* Create new paned for this split */
+      paned = gtk_paned_new (orientation);
+      gtk_widget_show (paned);
+
+      /* Remove active screen from its current parent */
+      g_object_ref (active_screen);
+      gtk_container_remove (GTK_CONTAINER (old_parent), GTK_WIDGET (active_screen));
+
+      /* Add active screen to first pane of new paned */
+      gtk_paned_pack1 (GTK_PANED (paned), GTK_WIDGET (active_screen), TRUE, TRUE);
+      g_object_unref (active_screen);
+
+      /* Create new terminal */
+      new_screen = TERMINAL_SCREEN (g_object_new (TERMINAL_TYPE_SCREEN, NULL));
+      directory = terminal_window_get_working_directory (window);
+      if (directory != NULL)
+        {
+          terminal_screen_set_working_directory (new_screen, directory);
+          g_free (directory);
+        }
+      gtk_widget_show (GTK_WIDGET (new_screen));
+
+      /* Update scrollbar visibility for new screen */
+      if (window->priv->scrollbar_visibility != TERMINAL_VISIBILITY_DEFAULT)
+        terminal_screen_update_scrolling_bar (new_screen);
+
+      /* Add new terminal to second pane */
+      gtk_paned_pack2 (GTK_PANED (paned), GTK_WIDGET (new_screen), TRUE, TRUE);
+
+      /* Connect signals for the new screen */
+      terminal_window_connect_screen_signals (new_screen, window);
+      gtk_widget_realize (GTK_WIDGET (new_screen));
+      terminal_screen_widget_append_accels (new_screen, window->priv->accel_group);
+
+      /* Match zoom and font */
+      if (window->priv->font || window->priv->zoom != TERMINAL_ZOOM_LEVEL_DEFAULT)
+        terminal_screen_update_font (new_screen);
+
+      /* Add the new paned back to old parent */
+      if (gtk_paned_get_child1 (GTK_PANED (old_parent)) == NULL)
+        gtk_paned_pack1 (GTK_PANED (old_parent), paned, TRUE, TRUE);
+      else
+        gtk_paned_pack2 (GTK_PANED (old_parent), paned, TRUE, TRUE);
+    }
+  else if (GTK_IS_NOTEBOOK (parent))
+    {
+      /* Parent is notebook, create first split */
+      GtkNotebook *notebook = GTK_NOTEBOOK (window->priv->notebook);
+      gulong handler_id_removed, handler_id_added;
+
+      page_num = gtk_notebook_page_num (notebook, GTK_WIDGET (active_screen));
+
+      /* Get tab label */
+      tab_label = gtk_notebook_get_tab_label (notebook, GTK_WIDGET (active_screen));
+      if (tab_label)
+        g_object_ref (tab_label);
+
+      /* Get tab properties */
+      gtk_container_child_get (GTK_CONTAINER (notebook), GTK_WIDGET (active_screen),
+                               "tab-expand", &tab_expand,
+                               "tab-fill", &tab_fill,
+                               NULL);
+      tab_reorderable = gtk_notebook_get_tab_reorderable (notebook, GTK_WIDGET (active_screen));
+      tab_detachable = gtk_notebook_get_tab_detachable (notebook, GTK_WIDGET (active_screen));
+
+      /* Create paned */
+      paned = gtk_paned_new (orientation);
+      gtk_widget_show (paned);
+
+      /* Block page-added and page-removed signals to prevent window destruction */
+      handler_id_removed = g_signal_handler_find (notebook, G_SIGNAL_MATCH_FUNC,
+                                                   0, 0, NULL,
+                                                   G_CALLBACK (terminal_window_notebook_page_removed),
+                                                   NULL);
+      handler_id_added = g_signal_handler_find (notebook, G_SIGNAL_MATCH_FUNC,
+                                                 0, 0, NULL,
+                                                 G_CALLBACK (terminal_window_notebook_page_added),
+                                                 NULL);
+
+      if (handler_id_removed)
+        g_signal_handler_block (notebook, handler_id_removed);
+      if (handler_id_added)
+        g_signal_handler_block (notebook, handler_id_added);
+
+      /* Remove active screen from notebook */
+      g_object_ref (active_screen);
+      gtk_container_remove (GTK_CONTAINER (notebook), GTK_WIDGET (active_screen));
+
+      /* Add active screen to first pane */
+      gtk_paned_pack1 (GTK_PANED (paned), GTK_WIDGET (active_screen), TRUE, TRUE);
+      g_object_unref (active_screen);
+
+      /* Create new terminal */
+      new_screen = TERMINAL_SCREEN (g_object_new (TERMINAL_TYPE_SCREEN, NULL));
+      directory = terminal_window_get_working_directory (window);
+      if (directory != NULL)
+        {
+          terminal_screen_set_working_directory (new_screen, directory);
+          g_free (directory);
+        }
+      gtk_widget_show (GTK_WIDGET (new_screen));
+
+      /* Update scrollbar visibility for new screen */
+      if (window->priv->scrollbar_visibility != TERMINAL_VISIBILITY_DEFAULT)
+        terminal_screen_update_scrolling_bar (new_screen);
+
+      /* Add new terminal to second pane */
+      gtk_paned_pack2 (GTK_PANED (paned), GTK_WIDGET (new_screen), TRUE, TRUE);
+
+      /* Connect signals for the new screen */
+      terminal_window_connect_screen_signals (new_screen, window);
+      gtk_widget_realize (GTK_WIDGET (new_screen));
+      terminal_screen_widget_append_accels (new_screen, window->priv->accel_group);
+
+      /* Match zoom and font */
+      if (window->priv->font || window->priv->zoom != TERMINAL_ZOOM_LEVEL_DEFAULT)
+        terminal_screen_update_font (new_screen);
+
+      /* Add paned back to notebook */
+      gtk_notebook_insert_page (notebook, paned, tab_label, page_num);
+
+      /* Restore tab properties */
+      gtk_container_child_set (GTK_CONTAINER (notebook), paned,
+                               "tab-expand", tab_expand,
+                               "tab-fill", tab_fill,
+                               NULL);
+      gtk_notebook_set_tab_reorderable (notebook, paned, tab_reorderable);
+      gtk_notebook_set_tab_detachable (notebook, paned, tab_detachable);
+
+      /* Switch to the page */
+      gtk_notebook_set_current_page (notebook, page_num);
+
+      /* Unblock signal handlers */
+      if (handler_id_removed)
+        g_signal_handler_unblock (notebook, handler_id_removed);
+      if (handler_id_added)
+        g_signal_handler_unblock (notebook, handler_id_added);
+
+      if (tab_label)
+        g_object_unref (tab_label);
+    }
+  else
+    {
+      /* Parent is neither paned nor notebook - shouldn't happen */
+      g_warning ("Unexpected parent type for active screen");
+      return FALSE;
+    }
+
+  /* Launch child process in new terminal */
+  terminal_screen_launch_child (new_screen);
+
+  /* Focus the new terminal */
+  terminal_screen_focus (new_screen);
+
+  /* Set the paned position to split evenly - use a one-shot size-allocate handler */
+  if (paned != NULL && GTK_IS_WIDGET (paned) && GTK_IS_PANED (paned))
+    {
+      g_signal_connect (paned, "size-allocate",
+                        G_CALLBACK (terminal_window_paned_size_allocate),
+                        GINT_TO_POINTER (orientation));
+    }
+
+  return TRUE;
+}
+
+
+
+static gboolean
+terminal_window_action_split_vertical (TerminalWindow *window)
+{
+  return terminal_window_action_split_terminal (window, GTK_ORIENTATION_VERTICAL);
+}
+
+
+
+static gboolean
+terminal_window_action_split_horizontal (TerminalWindow *window)
+{
+  return terminal_window_action_split_terminal (window, GTK_ORIENTATION_HORIZONTAL);
 }
 
 
@@ -3208,11 +3708,199 @@ terminal_window_do_close_tab (TerminalScreen *screen,
                               TerminalWindow *window)
 {
   GtkNotebook *notebook = GTK_NOTEBOOK (window->priv->notebook);
+  GtkWidget *parent;
+  GtkWidget *page_widget = GTK_WIDGET (screen);
+  gint page_num;
+
+  /* If screen is already being destroyed (e.g., from child-exited signal), don't process */
+  if (!GTK_IS_WIDGET (screen) || gtk_widget_in_destruction (GTK_WIDGET (screen)))
+    return;
+
+  parent = gtk_widget_get_parent (GTK_WIDGET (screen));
+
+  /* Check if screen is in a paned (split terminal) */
+  if (GTK_IS_PANED (parent))
+    {
+      GtkWidget *paned = parent;
+      GtkWidget *other_child = NULL;
+      GtkWidget *grandparent = gtk_widget_get_parent (paned);
+      gulong handler_id_removed, handler_id_added;
+      gboolean was_active = (screen == window->priv->active);
+
+      /* Find the other child in the paned */
+      if (gtk_paned_get_child1 (GTK_PANED (paned)) == GTK_WIDGET (screen))
+        other_child = gtk_paned_get_child2 (GTK_PANED (paned));
+      else
+        other_child = gtk_paned_get_child1 (GTK_PANED (paned));
+
+      /* If there's another child, we need to collapse the paned */
+      if (other_child != NULL && grandparent != NULL)
+        {
+          g_object_ref (other_child);
+
+          /* Update active screen BEFORE destroying if we're closing the active one */
+          if (was_active)
+            {
+              GSList *remaining_screens = NULL;
+              terminal_window_get_screens_from_widget (other_child, &remaining_screens);
+              if (remaining_screens != NULL)
+                {
+                  window->priv->active = TERMINAL_SCREEN (remaining_screens->data);
+                  g_slist_free (remaining_screens);
+                }
+              else
+                {
+                  window->priv->active = NULL;
+                }
+            }
+
+          /* Disconnect signals from the paned */
+          g_signal_handlers_disconnect_matched (paned, G_SIGNAL_MATCH_FUNC,
+                                                0, 0, NULL,
+                                                G_CALLBACK (terminal_window_paned_size_allocate),
+                                                NULL);
+
+          /* Disconnect the screen being closed first */
+          terminal_window_disconnect_screen_signals (screen, window);
+          gtk_container_remove (GTK_CONTAINER (paned), GTK_WIDGET (screen));
+          gtk_container_remove (GTK_CONTAINER (paned), other_child);
+
+          /* If grandparent is the notebook, replace paned with other_child */
+          if (GTK_IS_NOTEBOOK (grandparent))
+            {
+              GtkWidget *tab_label;
+              gboolean tab_expand, tab_fill, tab_reorderable, tab_detachable;
+
+              page_num = gtk_notebook_page_num (GTK_NOTEBOOK (grandparent), paned);
+              tab_label = gtk_notebook_get_tab_label (GTK_NOTEBOOK (grandparent), paned);
+              if (tab_label)
+                g_object_ref (tab_label);
+
+              gtk_container_child_get (GTK_CONTAINER (grandparent), paned,
+                                       "tab-expand", &tab_expand,
+                                       "tab-fill", &tab_fill,
+                                       NULL);
+              tab_reorderable = gtk_notebook_get_tab_reorderable (GTK_NOTEBOOK (grandparent), paned);
+              tab_detachable = gtk_notebook_get_tab_detachable (GTK_NOTEBOOK (grandparent), paned);
+
+              /* Block signals to prevent page-removed from destroying the window */
+              gulong handler_id_switched;
+              handler_id_removed = g_signal_handler_find (grandparent, G_SIGNAL_MATCH_FUNC,
+                                                          0, 0, NULL,
+                                                          G_CALLBACK (terminal_window_notebook_page_removed),
+                                                          NULL);
+              handler_id_added = g_signal_handler_find (grandparent, G_SIGNAL_MATCH_FUNC,
+                                                        0, 0, NULL,
+                                                        G_CALLBACK (terminal_window_notebook_page_added),
+                                                        NULL);
+              handler_id_switched = g_signal_handler_find (grandparent, G_SIGNAL_MATCH_FUNC,
+                                                           0, 0, NULL,
+                                                           G_CALLBACK (terminal_window_notebook_page_switched),
+                                                           NULL);
+
+              if (handler_id_removed)
+                g_signal_handler_block (grandparent, handler_id_removed);
+              if (handler_id_added)
+                g_signal_handler_block (grandparent, handler_id_added);
+              if (handler_id_switched)
+                g_signal_handler_block (grandparent, handler_id_switched);
+
+              /* Take an extra reference to paned so we can control its destruction */
+              g_object_ref (paned);
+
+              /* Remove the paned page */
+              gtk_notebook_remove_page (GTK_NOTEBOOK (grandparent), page_num);
+
+              /* Now insert the replacement page */
+              gtk_notebook_insert_page (GTK_NOTEBOOK (grandparent), other_child, tab_label, page_num);
+
+              /* Make sure all widgets are visible */
+              gtk_widget_show_all (other_child);
+
+              /* Force the widget to resize to fill the notebook page */
+              gtk_widget_queue_resize (other_child);
+
+              gtk_container_child_set (GTK_CONTAINER (grandparent), other_child,
+                                       "tab-expand", tab_expand,
+                                       "tab-fill", tab_fill,
+                                       NULL);
+              gtk_notebook_set_tab_reorderable (GTK_NOTEBOOK (grandparent), other_child, tab_reorderable);
+              gtk_notebook_set_tab_detachable (GTK_NOTEBOOK (grandparent), other_child, tab_detachable);
+
+              if (handler_id_removed)
+                g_signal_handler_unblock (grandparent, handler_id_removed);
+              if (handler_id_added)
+                g_signal_handler_unblock (grandparent, handler_id_added);
+
+              /* Switch to the restored page (page-switched signal is blocked) */
+              gtk_notebook_set_current_page (GTK_NOTEBOOK (grandparent), page_num);
+
+              /* Unblock page-switched signal after setting current page */
+              if (handler_id_switched)
+                g_signal_handler_unblock (grandparent, handler_id_switched);
+
+              if (tab_label)
+                g_object_unref (tab_label);
+
+              /* Destroy the paned now that it's been removed from notebook */
+              gtk_widget_destroy (paned);
+              g_object_unref (paned);
+            }
+          /* If grandparent is another paned, replace this paned with other_child */
+          else if (GTK_IS_PANED (grandparent))
+            {
+              if (gtk_paned_get_child1 (GTK_PANED (grandparent)) == paned)
+                {
+                  gtk_container_remove (GTK_CONTAINER (grandparent), paned);
+                  gtk_paned_pack1 (GTK_PANED (grandparent), other_child, TRUE, TRUE);
+                }
+              else
+                {
+                  gtk_container_remove (GTK_CONTAINER (grandparent), paned);
+                  gtk_paned_pack2 (GTK_PANED (grandparent), other_child, TRUE, TRUE);
+                }
+
+              /* Make sure all widgets are visible */
+              gtk_widget_show_all (other_child);
+
+              /* Force the widget to resize */
+              gtk_widget_queue_resize (other_child);
+
+              /* Destroy the paned widget now that it's empty and removed from parent */
+              if (GTK_IS_WIDGET (paned) && !gtk_widget_in_destruction (GTK_WIDGET (paned)))
+                gtk_widget_destroy (paned);
+            }
+
+          /* Destroy the screen if not already being destroyed (e.g., from child-exited signal) */
+          if (GTK_IS_WIDGET (screen) && !gtk_widget_in_destruction (GTK_WIDGET (screen)))
+            gtk_widget_destroy (GTK_WIDGET (screen));
+
+          /* Focus the new active screen if we switched */
+          if (was_active && window->priv->active != NULL)
+            terminal_screen_focus (window->priv->active);
+
+          g_object_unref (other_child);
+        }
+      else
+        {
+          /* No other child, just disconnect and remove this screen */
+          if (was_active)
+            window->priv->active = NULL;
+
+          terminal_window_disconnect_screen_signals (screen, window);
+          gtk_widget_destroy (GTK_WIDGET (screen));
+        }
+
+      return;
+    }
+
+  /* Original code for non-split terminals */
+  page_num = gtk_notebook_page_num (notebook, page_widget);
 
   /* store attrs of the tab being closed */
   TerminalTabAttr *tab_attr = terminal_tab_attr_new ();
   tab_attr->active = (screen == window->priv->active);
-  tab_attr->position = gtk_notebook_page_num (notebook, GTK_WIDGET (screen));
+  tab_attr->position = page_num;
   tab_attr->directory = g_strdup (terminal_screen_get_working_directory (screen));
   if (IS_STRING (terminal_screen_get_custom_title (screen)))
     tab_attr->title = g_strdup (terminal_screen_get_custom_title (screen));
@@ -3227,7 +3915,7 @@ terminal_window_do_close_tab (TerminalScreen *screen,
   /* switch to the previously active tab */
   if (screen == window->priv->active && window->priv->last_active != NULL)
     {
-      gint page_num = gtk_notebook_page_num (notebook, GTK_WIDGET (window->priv->last_active));
+      page_num = gtk_notebook_page_num (notebook, GTK_WIDGET (window->priv->last_active));
       gtk_notebook_set_current_page (notebook, page_num);
     }
 

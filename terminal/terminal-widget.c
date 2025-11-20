@@ -820,10 +820,12 @@ terminal_widget_key_press_event (GtkWidget *widget,
                                  GdkEventKey *event)
 {
   gboolean shortcuts_no_menukey;
+  gboolean shortcuts_shift_enter_newline;
 
   /* determine current settings */
   g_object_get (G_OBJECT (TERMINAL_WIDGET (widget)->preferences),
                 "shortcuts-no-menukey", &shortcuts_no_menukey,
+                "shortcuts-shift-enter-newline", &shortcuts_shift_enter_newline,
                 NULL);
 
   /* popup context menu if "Menu" or "<Shift>F10" is pressed */
@@ -833,6 +835,15 @@ terminal_widget_key_press_event (GtkWidget *widget,
           && event->keyval == GDK_KEY_F10))
     {
       terminal_widget_context_menu (TERMINAL_WIDGET (widget), 0, event->time, (GdkEvent *) event);
+      return TRUE;
+    }
+
+  /* handle Shift+Enter to insert newline */
+  if (shortcuts_shift_enter_newline
+      && (event->state & GDK_SHIFT_MASK) != 0
+      && event->keyval == GDK_KEY_Return)
+    {
+      vte_terminal_feed_child (VTE_TERMINAL (widget), "\n", 1);
       return TRUE;
     }
 

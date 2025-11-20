@@ -527,6 +527,24 @@ terminal_preferences_dialog_init (TerminalPreferencesDialog *dialog)
   gtk_widget_show (button);
 
 
+  /* section: Toolbar */
+  terminal_preferences_dialog_new_section (&frame, &vbox, &grid, &label, &row, _("Toolbar"));
+
+  label = gtk_label_new_with_mnemonic (_("Toolbar icon si_ze:"));
+  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+  gtk_grid_attach (GTK_GRID (grid), label, 0, row, 1, 1);
+  gtk_widget_show (label);
+
+  button = gtk_spin_button_new_with_range (8, 48, 1);
+  g_object_bind_property (G_OBJECT (dialog->preferences), "misc-toolbar-icon-size",
+                          G_OBJECT (button), "value",
+                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+  gtk_widget_set_tooltip_text (button, _("Size of toolbar icons in pixels (8-48)."));
+  gtk_widget_set_halign (button, GTK_ALIGN_START);
+  gtk_grid_attach (GTK_GRID (grid), button, 1, row, 1, 1);
+  gtk_widget_show (button);
+
+
 
   /*
    * Drop-down
@@ -1014,53 +1032,6 @@ terminal_preferences_dialog_init (TerminalPreferencesDialog *dialog)
   gtk_grid_attach (GTK_GRID (grid), button, 1, row, 1, 1);
   gtk_widget_show (button);
 
-
-  /* section: Opening new windows */
-  terminal_preferences_dialog_new_section (&frame, &vbox, &grid, &label, &row, _("Opening New Windows"));
-
-  button = gtk_check_button_new_with_mnemonic (_("_Display menubar in new windows"));
-  g_object_bind_property (G_OBJECT (dialog->preferences), "misc-menubar-default",
-                          G_OBJECT (button), "active",
-                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
-  gtk_widget_set_tooltip_text (button, _("Enable this option to show menubars in newly created terminal windows."));
-  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 5, 1);
-  gtk_widget_show (button);
-
-  /* Next row */
-  row++;
-
-  button = gtk_check_button_new_with_mnemonic (_("_Display toolbar in new windows"));
-  g_object_bind_property (G_OBJECT (dialog->preferences), "misc-toolbar-default",
-                          G_OBJECT (button), "active",
-                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
-  gtk_widget_set_tooltip_text (button, _("Enable this option to show toolbar in newly created terminal windows."));
-  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 5, 1);
-  gtk_widget_show (button);
-
-  /* Next row */
-  row++;
-
-  button = gtk_check_button_new_with_mnemonic (_("_Display borders around new windows"));
-  g_object_bind_property (G_OBJECT (dialog->preferences), "misc-borders-default",
-                          G_OBJECT (button), "active",
-                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
-  gtk_widget_set_tooltip_text (button, _("Enable this option to show window decorations around newly created terminal windows."));
-  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 5, 1);
-  gtk_widget_show (button);
-
-  /* Next row */
-  row++;
-
-  button = gtk_check_button_new_with_mnemonic (_("_Maximize new windows"));
-  g_object_bind_property (G_OBJECT (dialog->preferences), "misc-maximize-default",
-                          G_OBJECT (button), "active",
-                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
-  gtk_widget_set_tooltip_text (button, _("Enable this option to maximize newly created terminal windows."));
-  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 5, 1);
-  gtk_widget_show (button);
-
-  /* Next row */
-  row++;
 
   label = gtk_label_new_with_mnemonic (_("Default geometry"));
   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
@@ -1553,6 +1524,16 @@ terminal_preferences_dialog_init (TerminalPreferencesDialog *dialog)
 
   button = gtk_check_button_new_with_mnemonic (_("_Disable menu shortcut key (F10 by default)"));
   g_object_bind_property (G_OBJECT (dialog->preferences), "shortcuts-no-menukey",
+                          G_OBJECT (button), "active",
+                          G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+  gtk_grid_attach (GTK_GRID (grid), button, 0, row, 1, 1);
+  gtk_widget_show (button);
+
+  /* next row */
+  row++;
+
+  button = gtk_check_button_new_with_mnemonic (_("_Claude compatible newlines"));
+  g_object_bind_property (G_OBJECT (dialog->preferences), "shortcuts-shift-enter-newline",
                           G_OBJECT (button), "active",
                           G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
   gtk_grid_attach (GTK_GRID (grid), button, 0, row, 1, 1);

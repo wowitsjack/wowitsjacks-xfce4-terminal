@@ -1543,7 +1543,10 @@ terminal_screen_vte_child_exited (VteTerminal *terminal,
   g_object_get (G_OBJECT (screen->preferences), "misc-show-relaunch-dialog", &show_relaunch_dialog, NULL);
 
   if (G_LIKELY (!screen->hold))
-    gtk_widget_destroy (GTK_WIDGET (screen));
+    {
+      /* Emit close-tab signal instead of destroying directly to properly handle splits */
+      g_signal_emit (G_OBJECT (screen), screen_signals[CLOSE_TAB], 0);
+    }
   else if (show_relaunch_dialog)
     {
       /* create "Relaunch" bar */
@@ -1588,7 +1591,10 @@ terminal_screen_vte_eof (VteTerminal *terminal,
   g_return_if_fail (TERMINAL_IS_SCREEN (screen));
 
   if (G_LIKELY (!screen->hold))
-    gtk_widget_destroy (GTK_WIDGET (screen));
+    {
+      /* Emit close-tab signal instead of destroying directly to properly handle splits */
+      g_signal_emit (G_OBJECT (screen), screen_signals[CLOSE_TAB], 0);
+    }
 }
 
 
@@ -1715,7 +1721,6 @@ terminal_screen_vte_window_contents_changed (TerminalScreen *screen)
   gboolean has_color;
 
   g_return_if_fail (TERMINAL_IS_SCREEN (screen));
-  g_return_if_fail (GTK_IS_LABEL (screen->tab_label));
   g_return_if_fail (TERMINAL_IS_PREFERENCES (screen->preferences));
 
   /* leave if we should not start an update */
